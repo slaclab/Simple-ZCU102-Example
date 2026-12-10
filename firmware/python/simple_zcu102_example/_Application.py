@@ -12,6 +12,8 @@ import pyrogue as pr
 
 import surf.protocols.ssi as ssi
 
+from simple_zcu102_example._Pgp4Sfp import Pgp4Sfp
+
 class Application(pr.Device):
     def __init__(self,**kwargs):
         super().__init__(**kwargs)
@@ -25,4 +27,10 @@ class Application(pr.Device):
         self.add(ssi.SsiPrbsRx(
             offset  = 0x1_0000,
             expand  = True,
+        ))
+
+        # PGPv4 links on the four SFP cages (Application.vhd PGP_C window)
+        self.add(Pgp4Sfp(
+            offset = 0x10_0000,
+            expand = True,
         ))

@@ -28,21 +28,37 @@ entity SimpleZcu102Example is
       TPD_G        : time := 1 ns;
       BUILD_INFO_G : BuildInfoType);
    port (
+      -- SFP Ports (bank 230 MGTH channels 0..3 = SFP0..SFP3)
+      sfpGtTxP     : out   slv(3 downto 0);
+      sfpGtTxN     : out   slv(3 downto 0);
+      sfpGtRxP     : in    slv(3 downto 0);
+      sfpGtRxN     : in    slv(3 downto 0);
+      sfpTxDisable : out   slv(3 downto 0);
+      -- User MGT Reference Clocks
+      -- [1] = MGTREFCLK0_230, Si570 USER_MGT_SI570_CLOCK2 (156.25 MHz factory default), PGPv4 refclk
+      -- [0] = MGTREFCLK0_129, Si570 USER_MGT_SI570_CLOCK1, unused
+      userGtClkP   : in    slv(1 downto 0);
+      userGtClkN   : in    slv(1 downto 0);
       -- SYSMON Ports
-      vPIn       : in    sl;
-      vNIn       : in    sl);
+      vPIn         : in    sl;
+      vNIn         : in    sl);
 end SimpleZcu102Example;
 
 architecture top_level of SimpleZcu102Example is
 
-   constant DMA_SIZE_C : positive := 2;
+   -- DMA lane map: [0] PRBS, [1] XVC, [2..5] PGPv4 SFP0..SFP3 (TDEST = virtual channel)
+   constant PRBS_DMA_LANE_C : natural  := 0;
+   constant XVC_DMA_LANE_C  : natural  := 1;
+   constant PGP_DMA_LANE_C  : natural  := 2;  -- first PGPv4 lane
+   constant DMA_SIZE_C      : positive := PGP_DMA_LANE_C + 4;
 
-   signal dmaClk       : sl;
-   signal dmaRst       : sl;
-   signal dmaObMasters : AxiStreamMasterArray(DMA_SIZE_C-1 downto 0) := (others => AXI_STREAM_MASTER_INIT_C);
-   signal dmaObSlaves  : AxiStreamSlaveArray(DMA_SIZE_C-1 downto 0)  := (others => AXI_STREAM_SLAVE_FORCE_C);
-   signal dmaIbMasters : AxiStreamMasterArray(DMA_SIZE_C-1 downto 0) := (others => AXI_STREAM_MASTER_INIT_C);
-   signal dmaIbSlaves  : AxiStreamSlaveArray(DMA_SIZE_C-1 downto 0)  := (others => AXI_STREAM_SLAVE_FORCE_C);
+   signal dmaClk          : sl;
+   signal dmaRst          : sl;
+   signal dmaBuffGrpPause : slv(7 downto 0);
+   signal dmaObMasters    : AxiStreamMasterArray(DMA_SIZE_C-1 downto 0) := (others => AXI_STREAM_MASTER_INIT_C);
+   signal dmaObSlaves     : AxiStreamSlaveArray(DMA_SIZE_C-1 downto 0)  := (others => AXI_STREAM_SLAVE_FORCE_C);
+   signal dmaIbMasters    : AxiStreamMasterArray(DMA_SIZE_C-1 downto 0) := (others => AXI_STREAM_MASTER_INIT_C);
+   signal dmaIbSlaves     : AxiStreamSlaveArray(DMA_SIZE_C-1 downto 0)  := (others => AXI_STREAM_SLAVE_FORCE_C);
 
    signal axilClk         : sl;
    signal axilRst         : sl;
@@ -51,11 +67,21 @@ architecture top_level of SimpleZcu102Example is
    signal axilWriteMaster : AxiLiteWriteMasterType;
    signal axilWriteSlave  : AxiLiteWriteSlaveType := AXI_LITE_WRITE_SLAVE_EMPTY_DECERR_C;
 
-   signal xvcClk156 : sl;
-   signal xvcRst156 : sl;
+   signal clk156 : sl;
+   signal rst156 : sl;
 
 begin
 
+   -- Enable the SFP transmitters
+   sfpTxDisable <= (others => '0');
+
+   ---------------------------------------------------------------------------
+   -- 156.25 MHz clock for XVC and for the PGPv4 GT stable/DRP clock: the
+   -- Pgp3GthUsIp10G GT core used by the PGPv4 lanes was generated with a
+   -- 156.25 MHz free-running clock (FREERUN_FREQUENCY), so this MMCM output
+   -- keeps the GT wizard reset timers and the DRP clock at the intended rate,
+   -- independent of the GT reference clock.
+   ---------------------------------------------------------------------------
    U_XVC_PLL : entity surf.ClockManagerUltraScale
       generic map(
          TPD_G              => TPD_G,
@@ -75,9 +101,9 @@ begin
          clkIn     => axilClk,
          rstIn     => axilRst,
          -- Clock Outputs
-         clkOut(0) => xvcClk156,
+         clkOut(0) => clk156,
          -- Reset Outputs
-         rstOut(0) => xvcRst156);
+         rstOut(0) => rst156);
 
    -----------------------
    -- Common Platform Core
@@ -93,28 +119,29 @@ begin
          --  Top Level Interfaces
          ------------------------
          -- DSP Clock and Reset Monitoring
-         dspClk         => '0',
-         dspRst         => '0',
+         dspClk          => '0',
+         dspRst          => '0',
          -- AUX Clock and Reset
-         auxClk         => axilClk,     -- 100 MHz
-         auxRst         => axilRst,
+         auxClk          => axilClk,    -- 100 MHz
+         auxRst          => axilRst,
          -- DMA Interfaces  (dmaClk domain)
-         dmaClk         => dmaClk,      -- 250 MHz
-         dmaRst         => dmaRst,
-         dmaObMasters   => dmaObMasters,
-         dmaObSlaves    => dmaObSlaves,
-         dmaIbMasters   => dmaIbMasters,
-         dmaIbSlaves    => dmaIbSlaves,
+         dmaClk          => dmaClk,     -- 250 MHz
+         dmaRst          => dmaRst,
+         dmaBuffGrpPause => dmaBuffGrpPause,
+         dmaObMasters    => dmaObMasters,
+         dmaObSlaves     => dmaObSlaves,
+         dmaIbMasters    => dmaIbMasters,
+         dmaIbSlaves     => dmaIbSlaves,
          -- Application AXI-Lite Interfaces [0x80000000:0xFFFFFFFF] (appClk domain)
-         appClk         => axilClk,
-         appRst         => axilRst,
-         appReadMaster  => axilReadMaster,
-         appReadSlave   => axilReadSlave,
-         appWriteMaster => axilWriteMaster,
-         appWriteSlave  => axilWriteSlave,
+         appClk          => axilClk,
+         appRst          => axilRst,
+         appReadMaster   => axilReadMaster,
+         appReadSlave    => axilReadSlave,
+         appWriteMaster  => axilWriteMaster,
+         appWriteSlave   => axilWriteSlave,
          -- SYSMON Ports
-         vPIn           => vPIn,
-         vNIn           => vNIn);
+         vPIn            => vPIn,
+         vNIn            => vNIn);
 
    --------------
    -- Application
@@ -124,13 +151,30 @@ begin
          TPD_G            => TPD_G,
          AXIL_BASE_ADDR_G => APP_ADDR_OFFSET_C)
       port map (
+         -- SFP PGPv4 Ports
+         sfpGtTxP        => sfpGtTxP,
+         sfpGtTxN        => sfpGtTxN,
+         sfpGtRxP        => sfpGtRxP,
+         sfpGtRxN        => sfpGtRxN,
+         sfpRefClkP      => userGtClkP(1),
+         sfpRefClkN      => userGtClkN(1),
+         -- GT Stable Clock and Reset (156.25 MHz)
+         stableClk       => clk156,
+         stableRst       => rst156,
          -- DMA Interfaces  (dmaClk domain)
          dmaClk          => dmaClk,
          dmaRst          => dmaRst,
-         dmaObMaster     => dmaObMasters(0),
-         dmaObSlave      => dmaObSlaves(0),
-         dmaIbMaster     => dmaIbMasters(0),
-         dmaIbSlave      => dmaIbSlaves(0),
+         dmaBuffGrpPause => dmaBuffGrpPause,
+         -- PRBS DMA lane
+         dmaObMaster     => dmaObMasters(PRBS_DMA_LANE_C),
+         dmaObSlave      => dmaObSlaves(PRBS_DMA_LANE_C),
+         dmaIbMaster     => dmaIbMasters(PRBS_DMA_LANE_C),
+         dmaIbSlave      => dmaIbSlaves(PRBS_DMA_LANE_C),
+         -- PGPv4 DMA lanes
+         pgpDmaObMasters => dmaObMasters(PGP_DMA_LANE_C+3 downto PGP_DMA_LANE_C),
+         pgpDmaObSlaves  => dmaObSlaves(PGP_DMA_LANE_C+3 downto PGP_DMA_LANE_C),
+         pgpDmaIbMasters => dmaIbMasters(PGP_DMA_LANE_C+3 downto PGP_DMA_LANE_C),
+         pgpDmaIbSlaves  => dmaIbSlaves(PGP_DMA_LANE_C+3 downto PGP_DMA_LANE_C),
          -- AXI-Lite Interface (axilClk domain)
          axilClk         => axilClk,
          axilRst         => axilRst,
@@ -148,14 +192,14 @@ begin
          DMA_AXIS_CONFIG_G => DMA_AXIS_CONFIG_C)
       port map (
          -- 156.25MHz XVC Clock/Reset (xvcClk156 domain)
-         xvcClk156   => xvcClk156,
-         xvcRst156   => xvcRst156,
+         xvcClk156   => clk156,
+         xvcRst156   => rst156,
          -- DMA Interface (dmaClk domain)
          dmaClk      => dmaClk,
          dmaRst      => dmaRst,
-         dmaObMaster => dmaObMasters(1),
-         dmaObSlave  => dmaObSlaves(1),
-         dmaIbMaster => dmaIbMasters(1),
-         dmaIbSlave  => dmaIbSlaves(1));
+         dmaObMaster => dmaObMasters(XVC_DMA_LANE_C),
+         dmaObSlave  => dmaObSlaves(XVC_DMA_LANE_C),
+         dmaIbMaster => dmaIbMasters(XVC_DMA_LANE_C),
+         dmaIbSlave  => dmaIbSlaves(XVC_DMA_LANE_C));
 
 end top_level;
