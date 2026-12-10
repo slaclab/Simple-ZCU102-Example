@@ -52,13 +52,20 @@ class Root(pr.Root):
         # Connect DMA[lane=1][TDEST=0] to XVC
         self.xvcStream == self.xvc
 
+        # PGPv4 SFP lane i: DMA[lane=2+i][TDEST=vc] = ports 10000+512*(2+i)+2*vc
+        # VC0 of every lane is connected to the SW PRBS TX/RX pair below
+        self.pgpStream = [
+            stream.TcpClient(ip, 10000 + 512*(socDev.PGP4_SFP_DMA_LANE_BASE+i))
+            for i in range(socDev.PGP4_SFP_NUM_LANES)
+        ]
+
         #-----------------------------------------------------------------------------
 
         # Added the device
         self.add(socCore.AxiSocCore(
             memBase      = self.tcpMemBase,
             offset       = 0x04_0000_0000,
-            numDmaLanes  = 2,
+            numDmaLanes  = socDev.PGP4_SFP_DMA_LANE_BASE + socDev.PGP4_SFP_NUM_LANES, # must match DMA_SIZE_C
         ))
 
         self.add(socDev.Application(
@@ -85,3 +92,35 @@ class Root(pr.Root):
         self.add(self.prbTx)
 
         #-----------------------------------------------------------------------------
+
+        # SW PRBS TX/RX pair on VC0 of every PGPv4 SFP lane (fibre loopback test)
+        self.pgpPrbsRx = []
+        self.pgpPrbsTx = []
+        for i in range(socDev.PGP4_SFP_NUM_LANES):
+
+            prbsRx = pr.utilities.prbs.PrbsRx(
+                name         = f'PgpSwPrbsRx[{i}]',
+                width        = 128,
+                checkPayload = True,
+                expand       = False,
+            )
+            self.pgpStream[i] >> prbsRx
+            self.add(prbsRx)
+            self.pgpPrbsRx.append(prbsRx)
+
+            prbsTx = pr.utilities.prbs.PrbsTx(
+                name   = f'PgpSwPrbsTx[{i}]',
+                width  = 128,
+                expand = False,
+            )
+            prbsTx >> self.pgpStream[i]
+            self.add(prbsTx)
+            self.pgpPrbsTx.append(prbsTx)
+
+        #-----------------------------------------------------------------------------
+
+    # LineRateGbps is a LocalVariable, so it is written once the root has started
+    def start(self):
+        super().start()
+        for i in range(socDev.PGP4_SFP_NUM_LANES):
+            self.Application.Pgp4Sfp.PgpGtDrp[i].EyeScan.LineRateGbps.set(socDev.PGP4_SFP_LINE_RATE_GBPS)
