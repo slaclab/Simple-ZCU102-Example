@@ -12,6 +12,7 @@ import rogue
 import rogue.interfaces.stream as stream
 
 import pyrogue as pr
+import pyrogue.interfaces
 import pyrogue.protocols
 import pyrogue.utilities.prbs
 
